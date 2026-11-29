@@ -18,6 +18,7 @@ async function bootstrap() {
     logger: ['error', 'warn', 'log', 'debug'],
   });
 
+  app.getHttpAdapter().getInstance().set('trust proxy', 3);
   // -- Security middleware --
   app.use(
     helmet({

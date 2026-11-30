@@ -7,8 +7,9 @@ import { useAuthStore } from '@/stores/authStore'
 import { useUIStore } from '@/stores/uiStore'
 import dayjs from 'dayjs'
 import { downloadMovements } from './exportMovements'
+import UserAudit from './UserAudit'
 
-type Tab = 'owed' | 'movements' | 'check' | 'payments'
+type Tab = 'owed' | 'movements' | 'check' | 'payments' | 'users'
 
 const card = 'bg-white border border-gray-100 rounded-2xl shadow-sm overflow-hidden'
 const field = 'w-full h-10 border border-gray-200 rounded-lg px-3 text-[13px] text-gray-900 bg-gray-50 outline-none focus:border-emerald-500 focus:bg-white'
@@ -286,28 +287,30 @@ export default function AccountsPage() {
     } catch (err) { showToast(problem(err, 'Could not reject'), 'error') }
   }
 
-  const tabs: [Tab, string][] = [['owed', 'Money'], ['payments', 'Payments'], ['movements', 'History'], ['check', 'Check']]
+  const tabs: [Tab, string][] = [['owed', 'Money'], ['payments', 'Payments'], ['movements', 'History'], ['check', 'Check'], ['users', 'Users']]
 
   return (
     <DashboardLayout title="Accounts" subtitle="Company money and payments">
       {/* bottom space lets the last row scroll clear of the floating chat button */}
       <div className="p-4 pb-28 md:p-6 md:pb-28 space-y-4 max-w-6xl mx-auto">
-        <div className="flex items-center gap-2">
-          <nav className="flex-1 sm:flex-none grid grid-cols-4 gap-1 rounded-2xl bg-black/[0.05] p-1">
+        <div className="flex items-center gap-1.5">
+          <nav className="flex-1 sm:flex-none grid grid-cols-5 gap-0.5 rounded-2xl bg-black/[0.05] p-1">
             {tabs.map(([id, name]) => (
               <button key={id} onClick={() => openTab(id)} aria-current={tab === id ? 'page' : undefined}
-                className={`h-9 sm:px-6 rounded-xl text-[12px] font-semibold transition-colors ${tab === id ? 'bg-white text-[#0B3D2A] shadow-sm' : 'text-gray-500 hover:text-gray-800'}`}>
+                className={`h-9 sm:px-6 rounded-xl text-[10px] min-[360px]:text-[11px] sm:text-[12px] font-semibold transition-colors ${tab === id ? 'bg-white text-[#0B3D2A] shadow-sm' : 'text-gray-500 hover:text-gray-800'}`}>
                 {name}
               </button>
             ))}
           </nav>
           <button onClick={load} disabled={loading} aria-label="Refresh" title="Refresh"
-            className="ml-auto w-11 h-11 shrink-0 grid place-items-center rounded-2xl border border-gray-200 bg-white text-gray-600 disabled:opacity-40">
+            className="ml-auto w-9 sm:w-11 h-11 shrink-0 grid place-items-center rounded-2xl border border-gray-200 bg-white text-gray-600 disabled:opacity-40">
             <svg viewBox="0 0 24 24" className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 3v5h-5" /></svg>
           </button>
         </div>
 
-        {tab !== 'movements' && loading && <div className={card}><Loader /></div>}
+        {tab !== 'movements' && tab !== 'users' && loading && <div className={card}><Loader /></div>}
+
+        {tab === 'users' && <UserAudit />}
 
         {tab === 'owed' && !loading && (!overview ? <Empty title="Could not load" hint="Press the refresh button." /> : (() => {
           const parts = [

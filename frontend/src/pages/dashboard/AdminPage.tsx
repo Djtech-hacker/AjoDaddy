@@ -6,6 +6,7 @@ import { adminApi } from '@/api/services'
 import { useUIStore } from '@/stores/uiStore'
 import { useAuthStore } from '@/stores/authStore'
 import LivenessCapture from '@/components/LivenessCapture'
+import { UserRecordModal } from '@/pages/accounts/UserAudit'
 import { VendorReviewPanels } from '@/pages/staff/SmallSmallStaffPage'
 import dayjs from 'dayjs'
 import relativeTime from 'dayjs/plugin/relativeTime'
@@ -324,6 +325,7 @@ export default function AdminPage() {
   const users        = (usersData as any)?.users || []
   const dash         = dashboard as any
   const isSuperAdmin = currentUser?.role === 'SUPER_ADMIN'
+  const [recordUser, setRecordUser] = useState<{ id: string; name: string } | null>(null)
 
   const filteredUsers = users.filter((u: any) => {
     if (roleFilter    && u.role   !== roleFilter)    return false
@@ -626,6 +628,7 @@ export default function AdminPage() {
                       <td className={TD}><p className="text-[11px] font-medium text-gray-900">{dayjs(u.createdAt).format('MMM D, YYYY')}</p><p className="text-[10.5px] text-gray-400">{dayjs(u.createdAt).fromNow()}</p></td>
                       <td className={TD}>
                         <div className="flex items-center gap-1.5 flex-wrap">
+                          {u.id !== 'SYSTEM' && (u.role === 'USER' || isSuperAdmin) && <button onClick={() => setRecordUser({ id: u.id, name: `${u.firstName} ${u.lastName}` })} className={actGreen}>Records</button>}
                           {u.status === 'ACTIVE' && <button onClick={() => setSuspendModal(u)} className={actAmber}>Suspend</button>}
                           {u.status === 'SUSPENDED' && <button onClick={() => adminApi.unsuspendUser(u.id).then(() => { showToast('Unsuspended', 'success'); refetchUsers() }).catch((e: any) => showToast(e?.response?.data?.message || 'Failed', 'error'))} className={actGray}>Unsuspend</button>}
                           {u.id !== currentUser?.id && u.status !== 'BANNED' && <button onClick={() => setBanModal(u)} className={actRed}>Ban</button>}
@@ -1172,6 +1175,7 @@ export default function AdminPage() {
           </div>
         )}
       </Modal>
+      <UserRecordModal user={recordUser} onClose={() => setRecordUser(null)} />
     </DashboardLayout>
   )
 }

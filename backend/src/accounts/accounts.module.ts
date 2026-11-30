@@ -26,6 +26,15 @@ export class AccountsGuard implements CanActivate {
   }
 }
 
+// Customer records and statements: Admins too, read only (customers only, see visibleUsers).
+export class RecordsGuard implements CanActivate {
+  canActivate(ctx: ExecutionContext): boolean {
+    const user = ctx.switchToHttp().getRequest().user;
+    if (!user || !['ADMIN', 'ACCOUNTANT', 'SUPER_ADMIN'].includes(user.role)) throw new ForbiddenException('Staff access required');
+    return true;
+  }
+}
+
 export class ApproverGuard implements CanActivate {
   canActivate(ctx: ExecutionContext): boolean {
     const user = ctx.switchToHttp().getRequest().user;
@@ -167,6 +176,117 @@ export class AccountsService {
       .sort((a: any, b: any) => Math.abs(b.difference) - Math.abs(a.difference));
 
     return { checked: wallets.length, mismatches };
+  }
+
+  // ── One user's audit trail ──
+  // Admins and accounts staff see customers only; staff accounts are for the Super Admin.
+  private visibleUsers(viewerRole: string) {
+    return viewerRole === 'SUPER_ADMIN' ? { id: { not: 'SYSTEM' } } : { id: { not: 'SYSTEM' }, role: 'USER' };
+  }
+
+  async findUsers(viewerRole: string, search?: string) {
+    const where: any = { ...this.visibleUsers(viewerRole), deletedAt: null };
+    if (search) {
+      where.OR = ['username', 'email', 'firstName', 'lastName', 'phone'].map(f => ({ [f]: { contains: search, mode: 'insensitive' } }));
+    }
+    const users = await this.db.user.findMany({
+      where, orderBy: { createdAt: 'desc' }, take: 50,
+      select: { id: true, username: true, email: true, firstName: true, lastName: true, wallet: { select: { balance: true } } },
+    });
+    return users.map((u: any) => ({ id: u.id, username: u.username, email: u.email, name: `${u.firstName} ${u.lastName}`, walletBalance: naira(u.wallet?.balance) }));
+  }
+
+  // ── One user's account statement ──
+  async userStatement(viewerId: string, viewerRole: string, userId: string) {
+    const user = await this.db.user.findFirst({
+      where: { AND: [{ id: userId }, this.visibleUsers(viewerRole)] },
+      select: { username: true, email: true, firstName: true, lastName: true, wallet: { select: { balance: true } } },
+    });
+    if (!user) throw new NotFoundException('User not found');
+    const LIMIT = 5000;
+    const rows = await this.db.transaction.findMany({ where: { userId }, orderBy: { createdAt: 'desc' }, take: LIMIT });
+    await this.db.auditLog.create({ data: { actorId: viewerId, action: 'ACCOUNTS_OPENED_STATEMENT', entityType: 'User', entityId: userId } });
+    return {
+      person: { name: `${user.firstName} ${user.lastName}`, username: user.username, email: user.email, balance: naira(user.wallet?.balance) },
+      truncated: rows.length === LIMIT,
+      rows: rows.map((t: any) => ({
+        createdAt: t.createdAt, type: t.type, status: t.status, description: t.description, reference: t.reference,
+        amount: naira(t.amount), direction: t.metadata?.direction,
+      })),
+    };
+  }
+
+  async userAudit(viewerId: string, viewerRole: string, userId: string) {
+    const user = await this.db.user.findFirst({
+      where: { AND: [{ id: userId }, this.visibleUsers(viewerRole)] },
+      select: {
+        id: true, username: true, email: true, status: true, createdAt: true,
+        wallet: { select: { balance: true, lockedBalance: true } },
+      },
+    });
+    if (!user) throw new NotFoundException('User not found');
+
+    const newest = { orderBy: { createdAt: 'desc' }, take: 100 };
+    const group = { select: { name: true, status: true } };
+    const [transactions, contributions, memberships, actions, flags, disputes, tickets, logins, identity] = await Promise.all([
+      this.db.transaction.findMany({ where: { userId }, ...newest }),
+      this.db.contribution.findMany({ where: { userId }, ...newest, include: { group } }),
+      this.db.groupMember.findMany({ where: { userId }, orderBy: { joinedAt: 'desc' }, take: 100, include: { group } }),
+      this.db.auditLog.findMany({
+        where: { action: { notIn: ['ACCOUNTS_VIEWED_USER', 'ACCOUNTS_OPENED_STATEMENT'] }, OR: [{ actorId: userId }, { entityId: userId, entityType: { in: ['User', 'USER'] } }] },
+        ...newest,
+      }),
+      this.db.fraudFlag.findMany({ where: { userId }, ...newest }),
+      this.db.dispute.findMany({ where: { OR: [{ reporterId: userId }, { reportedUserId: userId }] }, ...newest }),
+      this.db.supportTicket.findMany({ where: { userId }, ...newest }),
+      this.db.loginAttempt.findMany({ where: { userId }, ...newest }),
+      this.db.identityRecord.findUnique({ where: { userId }, select: { status: true } }),
+    ]);
+
+    // a record of who looked at whom
+    await this.db.auditLog.create({ data: { actorId: viewerId, action: 'ACCOUNTS_VIEWED_USER', entityType: 'User', entityId: userId } });
+
+    // Only named fields leave the server: log metadata can hold face photos and bank details.
+    return {
+      user: {
+        username: user.username, email: user.email, status: user.status, createdAt: user.createdAt, kyc: identity?.status || null,
+        walletBalance: naira(user.wallet?.balance), lockedBalance: naira(user.wallet?.lockedBalance),
+      },
+      sections: {
+        transactions: transactions.map((t: any) => ({
+          id: t.id, title: t.type, at: t.createdAt, amount: naira(t.amount), status: t.status,
+          details: [['Description', t.description], ['Reference', t.reference], ['Fee', show(t.fee || 0n)], ['Balance before', show(t.balanceBefore)], ['Balance after', show(t.balanceAfter)]],
+        })),
+        contributions: contributions.map((c: any) => ({
+          id: c.id, title: c.group?.name || 'Group', at: c.createdAt, amount: naira(c.amount), status: c.status,
+          details: [['Cycle', c.cycleNumber], ['Due', c.dueDate?.toISOString().slice(0, 10)], ['Paid', c.paidAt?.toISOString().slice(0, 10)], ['Penalty', show(c.penaltyApplied || 0n)], ['Note', c.notes]],
+        })),
+        groups: memberships.map((m: any) => ({
+          id: m.id, title: m.group?.name || 'Group', at: m.joinedAt, status: m.status,
+          details: [['Role', m.role], ['Payout position', m.payoutPosition], ['Total paid', show(m.totalPaid || 0n)], ['Missed payments', m.missedCount], ['Removed because', m.removedReason]],
+        })),
+        actions: actions.map((a: any) => ({
+          id: a.id, title: a.action, at: a.createdAt, status: a.actorId === userId ? 'By this user' : 'On this user',
+          details: [['What it touched', a.entityType], ['Reason', typeof a.metadata?.reason === 'string' ? a.metadata.reason : null], ['IP address', a.ipAddress]],
+        })),
+        flags: flags.map((f: any) => ({
+          id: f.id, title: f.type, at: f.createdAt, status: f.resolved ? 'Resolved' : 'Open',
+          details: [['Severity', f.severity], ['Description', f.description]],
+        })),
+        disputes: disputes.map((d: any) => ({
+          id: d.id, title: d.type, at: d.createdAt, status: d.status,
+          details: [['Side', d.reporterId === userId ? 'Filed by this user' : 'Filed against this user'], ['Description', d.description], ['Resolution', d.resolution]],
+        })),
+        tickets: tickets.map((t: any) => ({
+          id: t.id, title: t.subject, at: t.createdAt, status: t.status,
+          details: [['Subject', t.subject], ['Priority', t.priority], ['Resolved', t.resolvedAt?.toISOString().slice(0, 10)]],
+        })),
+        logins: logins.map((l: any) => ({
+          id: l.id, title: l.success ? 'Signed in' : 'Failed sign-in', at: l.createdAt,
+          details: [['IP address', l.ipAddress], ['Device', l.userAgent], ['Reason', l.reason]],
+        })),
+      },
+    };
   }
 
   // ── Payment requests ──
@@ -319,9 +439,26 @@ export class AccountsController {
   reject(@Req() req: any, @Param('id') id: string, @Body() dto: RejectExpenseDto) { return this.accounts.rejectExpense(req.user.id, id, dto.reason); }
 }
 
+@ApiTags('Accounts')
+@Controller('accounts')
+@UseGuards(JwtAuthGuard, RecordsGuard)
+@ApiBearerAuth()
+export class RecordsController {
+  constructor(private readonly accounts: AccountsService) {}
+
+  @Get('users')
+  users(@Req() req: any, @Query('search') search?: string) { return this.accounts.findUsers(req.user.role, search); }
+
+  @Get('users/:id/audit')
+  audit(@Req() req: any, @Param('id') id: string) { return this.accounts.userAudit(req.user.id, req.user.role, id); }
+
+  @Get('users/:id/statement')
+  statement(@Req() req: any, @Param('id') id: string) { return this.accounts.userStatement(req.user.id, req.user.role, id); }
+}
+
 @Module({
   imports: [AuthModule, PaymentsModule],
-  controllers: [AccountsController],
+  controllers: [AccountsController, RecordsController],
   providers: [AccountsService],
 })
 export class AccountsModule {}

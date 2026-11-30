@@ -6,6 +6,7 @@ import { motion, AnimatePresence } from 'framer-motion'
 import { useSearchParams, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import DashboardLayout from '@/components/layout/DashboardLayout'
+import StatementModal, { StatementData } from '@/components/StatementModal'
 import RibbonPanel from '../../components/ui/RibbonPanel'
 import { CARD, LABEL, FIELD, BTN_LIME, BTN_ON_DARK, BTN_PRIMARY, Pill, rise } from '@/lib/ui'
 import { Button, Skeleton, Modal, Input, Select } from '@/components/ui'
@@ -793,6 +794,7 @@ export default function WalletPage() {
   const [page,          setPage]          = useState(1)
   const [showAll,       setShowAll]       = useState(false)
   const [receiptTx,     setReceiptTx]     = useState<Transaction | null>(null)
+  const [statementOpen, setStatementOpen] = useState(false)
 
   const [balanceHidden, setBalanceHidden] = useState(() => localStorage.getItem(BALANCE_HIDDEN_KEY) === 'true')
   const toggleBalance = () => setBalanceHidden(prev => { const next = !prev; localStorage.setItem(BALANCE_HIDDEN_KEY, String(next)); return next })
@@ -836,6 +838,28 @@ export default function WalletPage() {
 
   const TX_TYPE_LABELS: Record<string, string> = {
     '': 'All transactions', WALLET_FUNDING: 'Funding', CONTRIBUTION: 'Contributions', PAYOUT: 'Payouts', WITHDRAWAL: 'Withdrawals',
+  }
+
+  // every transaction, page by page, for the printed statement
+  const loadStatement = async (): Promise<StatementData> => {
+    const all: any[] = []
+    let current = 1, pages = 1
+    do {
+      const res: any = await walletApi.getTransactions({ page: current, limit: 100 })
+      const data = res?.data?.data ?? res?.data
+      all.push(...(data?.transactions || []))
+      pages = data?.pagination?.totalPages || 1
+      current++
+    } while (current <= pages && current <= 100)
+    const u = user as any
+    return {
+      person: { name: [u?.firstName, u?.lastName].filter(Boolean).join(' '), username: u?.username, email: u?.email, balance },
+      truncated: pages > 100,
+      rows: all.map(tx => ({
+        createdAt: tx.createdAt, type: tx.type, status: tx.status, amount: Number(tx.amount),
+        description: tx.description || describe(tx), reference: tx.reference, direction: tx.metadata?.direction,
+      })),
+    }
   }
 
   return (
@@ -941,12 +965,16 @@ export default function WalletPage() {
 
         {/* Ledger */}
         <motion.section {...rise(3)} className={`${CARD} overflow-hidden`}>
-          <div className="px-5 py-4 flex items-center justify-between gap-3 border-b border-black/[0.06]">
+          <div className="px-5 py-4 flex items-center justify-between flex-wrap gap-3 border-b border-black/[0.06]">
             <p className="text-[14px] font-semibold text-ink">Transaction ledger</p>
-            <select value={txType} onChange={e => { setTxType(e.target.value); setPage(1); setShowAll(false) }}
-              className="h-8 rounded-lg border border-black/[0.1] bg-white px-2 text-[12px] font-medium text-dim outline-none focus:border-brand cursor-pointer">
-              {Object.entries(TX_TYPE_LABELS).map(([val, label]) => <option key={val} value={val}>{label}</option>)}
-            </select>
+            <div className="flex items-center gap-2">
+              <button type="button" onClick={() => setStatementOpen(true)} disabled={walletLoading}
+                className="h-8 px-3 rounded-lg bg-void text-white text-[12px] font-semibold whitespace-nowrap hover:opacity-90 disabled:opacity-40">Statement</button>
+              <select value={txType} onChange={e => { setTxType(e.target.value); setPage(1); setShowAll(false) }}
+                className="h-8 rounded-lg border border-black/[0.1] bg-white px-2 text-[12px] font-medium text-dim outline-none focus:border-brand cursor-pointer">
+                {Object.entries(TX_TYPE_LABELS).map(([val, label]) => <option key={val} value={val}>{label}</option>)}
+              </select>
+            </div>
           </div>
 
           {txLoading ? (
@@ -1047,6 +1075,7 @@ export default function WalletPage() {
       <SetPinModal    open={setPinOpen}    onClose={() => setSetPinOpen(false)}    onSuccess={() => refetchWallet()}/>
       <ChangePinModal open={changePinOpen} onClose={() => setChangePinOpen(false)}/>
       <ReceiptModal   tx={receiptTx}       onClose={() => setReceiptTx(null)}/>
+      <StatementModal open={statementOpen} onClose={() => setStatementOpen(false)} load={loadStatement}/>
     </DashboardLayout>
   )
 }

@@ -1,8 +1,8 @@
 import { useState, useEffect, useRef } from 'react'
-import { motion } from 'framer-motion'
+import { useNavigate } from 'react-router-dom'
 import DashboardLayout from '@/components/layout/DashboardLayout'
-import { Button, Badge, Skeleton, Modal } from '@/components/ui'
-import { superAdminApi, paymentsApi } from '@/api/services'
+import { Skeleton, Modal } from '@/components/ui'
+import { superAdminApi, paymentsApi, accountsApi } from '@/api/services'
 import { useAuthStore } from '@/stores/authStore'
 import { useUIStore } from '@/stores/uiStore'
 import dayjs from 'dayjs'
@@ -194,17 +194,129 @@ function Stat({ label, value, sub, tone }: { label: string; value: React.ReactNo
   )
 }
 
+/* ───────────── overview ───────────── */
+const naira = (n: number) => '₦' + Number(n || 0).toLocaleString()
+const body = (res: any) => res?.data?.data ?? res?.data
+
+// Only real numbers. Anything that fails to load says so; it never shows as zero.
+function Overview({ onTab, onLog }: { onTab: (t: Tab) => void; onLog: (log: any) => void }) {
+  const navigate = useNavigate()
+  const [data, setData] = useState<any>(null)
+
+  const load = async () => {
+    setData(null)
+    const results = await Promise.allSettled([
+      accountsApi.getOverview(),
+      accountsApi.getExpenses(),
+      accountsApi.getBalanceCheck(),
+      superAdminApi.getDashboard(),
+      superAdminApi.getAllDisputes({ status: 'ESCALATED', page: 1, limit: 1 }),
+      superAdminApi.getAllDisputes({ status: 'OPEN', page: 1, limit: 1 }),
+      superAdminApi.getFullAuditLog({ page: 1, limit: 6 }),
+    ])
+    const [money, expenses, check, dash, escalated, open, audit] = results.map(r => r.status === 'fulfilled' ? body(r.value) : null)
+    setData({ money, expenses, check, dash, escalated, open, audit })
+  }
+  useEffect(() => { load() }, [])
+
+  if (!data) return (
+    <div role="status" aria-label="Loading" className="space-y-4">
+      <Skeleton className="h-36 rounded-2xl" /><Skeleton className="h-64 rounded-2xl" /><Skeleton className="h-48 rounded-2xl" />
+    </div>
+  )
+
+  const { money, check, dash, audit } = data
+  const list = Array.isArray(data.expenses) ? data.expenses : data.expenses?.expenses
+  const waiting: any[] | null = list ? list.filter((e: any) => e.status === 'PENDING') : null
+  const stats = dash?.overview
+
+  // count null means it could not be loaded
+  const attention = [
+    { name: 'Payments waiting for your approval', count: waiting ? waiting.length : null,
+      note: waiting?.length ? naira(waiting.reduce((s, e) => s + Number(e.amount), 0)) + ' in total' : '', go: () => navigate('/accounts'), to: 'Accounts' },
+    { name: 'Wallets that don’t match their records', count: check?.mismatches ? check.mismatches.length : null,
+      note: check?.mismatches?.length ? 'Open the Check tab' : '', go: () => navigate('/accounts'), to: 'Accounts' },
+    { name: 'Unresolved fraud flags', count: stats?.alerts?.fraudFlags ?? null, note: '', go: () => navigate('/admin'), to: 'Admin' },
+    { name: 'Escalated reports', count: data.escalated?.pagination?.total ?? null, note: '', go: () => onTab('cs-oversight'), to: 'CS Oversight' },
+    { name: 'Open reports', count: data.open?.pagination?.total ?? null, note: '', go: () => onTab('cs-oversight'), to: 'CS Oversight' },
+  ]
+  const show = (v: any) => v === undefined || v === null ? '—' : naira(v)
+  const failed = !money || !waiting || !check || !dash || !data.escalated || !data.open || !audit
+
+  return (
+    <div className="space-y-4">
+      {failed && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3">
+          <p className="text-[12px] font-semibold text-amber-800">Some figures could not be loaded. They show as a dash.</p>
+          <button onClick={load} className={btnGhost}>Try again</button>
+        </div>
+      )}
+
+      <section className="rounded-2xl bg-[#0B3D2A] text-white p-5 sm:p-6">
+        <p className="text-[12px] text-emerald-100/80">Company&rsquo;s own money</p>
+        <p className="mt-1 text-[32px] sm:text-[40px] leading-none font-extrabold tabular-nums break-words">{show(money?.ownMoney)}</p>
+        <dl className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-3 border-t border-white/10 pt-4">
+          <div><dt className="text-[12px] text-emerald-100/80">Delivery money to pay out</dt><dd className="text-[18px] font-bold tabular-nums">{show(money?.owedForDelivery)}</dd></div>
+          <div><dt className="text-[12px] text-emerald-100/80">Customers&rsquo; money in wallets</dt><dd className="text-[18px] font-bold tabular-nums">{show(money?.userWallets)}</dd></div>
+        </dl>
+      </section>
+
+      <section className={cardCls}>
+        <h2 className="px-4 sm:px-5 py-3.5 border-b border-gray-100 text-[14px] font-bold text-gray-900">Needs your attention</h2>
+        <ul className="divide-y divide-gray-100">
+          {attention.map(a => (
+            <li key={a.name}>
+              <button onClick={a.go} className="w-full flex items-center gap-3 px-4 sm:px-5 py-3 text-left hover:bg-gray-50">
+                <span className={`w-10 h-8 shrink-0 rounded-lg flex items-center justify-center text-[14px] font-bold tabular-nums ${a.count ? 'bg-amber-100 text-amber-800' : 'bg-gray-100 text-gray-400'}`}>{a.count ?? '—'}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[13px] font-semibold text-gray-900">{a.name}</span>
+                  {a.note && <span className="block text-[11px] text-gray-500">{a.note}</span>}
+                </span>
+                <span className="shrink-0 text-[11px] font-semibold text-[#0B3D2A] hidden sm:block">Open {a.to}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <dl className={`${cardCls} grid grid-cols-3 divide-x divide-gray-100`}>
+        {[['New users today', stats?.users?.newToday], ['All users', stats?.users?.total], ['Active groups', stats?.groups?.active]].map(([name, v]: any) => (
+          <div key={name} className="p-3 sm:p-4 min-w-0">
+            <dt className="text-[11px] text-gray-500">{name}</dt>
+            <dd className="mt-1 text-[20px] font-extrabold tabular-nums text-gray-900">{v === undefined ? '—' : Number(v).toLocaleString()}</dd>
+          </div>
+        ))}
+      </dl>
+
+      <section className={cardCls}>
+        <div className="flex items-center justify-between px-4 sm:px-5 py-3.5 border-b border-gray-100">
+          <h2 className="text-[14px] font-bold text-gray-900">Recent activity</h2>
+          <button onClick={() => onTab('audit')} className="text-[12px] font-semibold text-[#0B3D2A]">View all</button>
+        </div>
+        {!audit?.logs?.length ? <p className="p-8 text-center text-[12px] text-gray-500">{audit ? 'No activity yet' : 'Could not load activity'}</p> : (
+          <ul className="divide-y divide-gray-100">
+            {audit.logs.map((log: any) => (
+              <li key={log.id}>
+                <button onClick={() => onLog(log)} className="w-full flex items-start justify-between gap-3 px-4 sm:px-5 py-3 text-left hover:bg-gray-50">
+                  <span className="min-w-0 text-[12.5px] text-gray-900 break-words">
+                    {log.action?.replace(/_/g, ' ').toLowerCase().replace(/^\w/, (c: string) => c.toUpperCase())} by {log.user?.username ? `@${log.user.username}` : 'system'}
+                  </span>
+                  <span className="shrink-0 text-[11px] text-gray-500">{dayjs(log.createdAt).fromNow()}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </div>
+  )
+}
+
 /* ───────────── page ───────────── */
 export default function SuperAdminPage() {
   const { user: currentUser } = useAuthStore()
   const { showToast } = useUIStore()
   const [tab, setTab] = useState<Tab>('overview')
-
-  const [dash, setDash]             = useState<any>(null)
-  const [dashLoading, setDL]        = useState(false)
-  const [recentReports, setRecentReports] = useState<any[]>([])
-  const [recentAudit, setRecentAudit]     = useState<any[]>([])
-  const [reportStats, setReportStats]     = useState<any>(null)
 
   const [csTickets, setCsTickets]         = useState<any[]>([])
   const [csTicketsLoading, setCTL]        = useState(false)
@@ -285,25 +397,6 @@ export default function SuperAdminPage() {
   const [logsPag, setLogsPag]       = useState<any>(null)
   const [actionFilter, setActionFilter] = useState('')
   const [logDetail, setLogDetail]   = useState<any>(null)
-
-  const loadDash = async () => {
-    setDL(true)
-    try {
-      const [dashRes, reportsRes, auditRes] = await Promise.all([
-        superAdminApi.getDashboard(),
-        superAdminApi.getAllDisputes({ page: 1, limit: 10 }),
-        superAdminApi.getFullAuditLog({ page: 1, limit: 4 }),
-      ])
-      setDash((dashRes.data as any)?.data || dashRes.data)
-      const rd = (reportsRes.data as any)?.data || reportsRes.data
-      const disputes = rd?.disputes || []
-      setRecentReports(disputes)
-      setReportStats({ total: rd?.pagination?.total || 0, open: disputes.filter((d: any) => d.status === 'OPEN').length, escalated: disputes.filter((d: any) => d.status === 'ESCALATED').length, resolved: disputes.filter((d: any) => d.status === 'RESOLVED').length })
-      const ad = (auditRes.data as any)?.data || auditRes.data
-      setRecentAudit(ad?.logs || [])
-    } catch { showToast('Could not load dashboard', 'error') }
-    finally { setDL(false) }
-  }
 
   const loadCsTickets = async () => {
     setCTL(true)
@@ -407,7 +500,6 @@ export default function SuperAdminPage() {
     finally { setLL(false) }
   }
 
-  useEffect(() => { if (tab === 'overview') loadDash() }, [tab])
   useEffect(() => { if (tab === 'cs-oversight' && csSubTab === 'tickets') loadCsTickets() }, [tab, csSubTab, csTicketPage, csTicketFilter])
   useEffect(() => { if (tab === 'cs-oversight' && csSubTab === 'reports') loadCsReports() }, [tab, csSubTab, csReportPage, csReportFilter])
   useEffect(() => { if (tab === 'cs-oversight' && csSubTab === 'agents') loadCsAgents() }, [tab, csSubTab])
@@ -601,8 +693,6 @@ export default function SuperAdminPage() {
     } finally { setWithdrawLoading(false) }
   }
 
-  const overview = dash?.overview || {}
-
   const TABS: { id: Tab; label: string }[] = [
     { id: 'overview',     label: 'Overview'          },
     { id: 'cs-oversight', label: 'CS Oversight'      },
@@ -714,153 +804,8 @@ export default function SuperAdminPage() {
 
         <PillTabs items={TABS} value={tab} onChange={setTab} />
 
-        {/* ── Overview (unchanged) ── */}
-        {tab === 'overview' && (
-          <>
-            {dashLoading ? (
-              <div className="grid md:grid-cols-3 gap-4">{[...Array(3)].map((_,i) => <Skeleton key={i} className="h-32 rounded-2xl"/>)}</div>
-            ) : (
-              <>
-                <div>
-                  <h2 className="text-[20px] font-extrabold tracking-tight text-ink">Super Admin Console</h2>
-                  <p className="text-[12px] text-mist mt-0.5">System metrics, auditing, and platform security flags</p>
-                </div>
-
-                {/* Top row */}
-                <div className="grid md:grid-cols-3 gap-4">
-                  <motion.div className="rounded-2xl bg-brand text-white p-5" initial={{opacity:0,y:12}} animate={{opacity:1,y:0}}>
-                    <div className="flex items-center justify-between">
-                      <p className="text-[10px] font-semibold uppercase tracking-wider text-white/70">Core platform state</p>
-                      <span className="flex items-center gap-1.5 text-[10px] font-semibold"><span className="w-1.5 h-1.5 rounded-full bg-lime"/>Operational</span>
-                    </div>
-                    <p className="text-[24px] font-extrabold tracking-tight mt-3">All Systems Normal</p>
-                    <p className="text-[10px] text-white/60 mt-3">Central Bank partner gateway active • Webhooks live</p>
-                  </motion.div>
-
-                  <motion.div className="rounded-2xl bg-white border border-black/[0.06] p-5" initial={{opacity:0,y:12}} animate={{opacity:1,y:0}}>
-                    <p className="text-[10px] font-semibold uppercase tracking-wider text-mist">Active sessions</p>
-                    <p className="text-[24px] font-extrabold tracking-tight text-ink mt-3">
-                      {(overview.system?.activeSessions ?? overview.users?.active ?? 0).toLocaleString()} <span className="text-[16px] font-bold">/ min</span>
-                    </p>
-                    <p className="text-[10px] text-brand mt-3">↑ {overview.users?.newToday || 0} new users today</p>
-                  </motion.div>
-
-                  <motion.div className="rounded-2xl bg-white border border-black/[0.06] p-5" initial={{opacity:0,y:12}} animate={{opacity:1,y:0}}>
-                    <p className="text-[10px] font-semibold uppercase tracking-wider text-mist">Response metrics</p>
-                    <p className="text-[24px] font-extrabold tracking-tight text-ink mt-3">{overview.system?.avgResponseMs ?? '—'} ms</p>
-                    <p className="text-[10px] text-mist mt-3">Gateway average payload</p>
-                  </motion.div>
-                </div>
-
-                {/* Middle row */}
-                <div className="grid md:grid-cols-[1.6fr_1fr] gap-4">
-                  <div className="bg-white rounded-2xl border border-black/[0.06] p-5">
-                    <div className="flex items-center justify-between mb-3">
-                      <p className="text-[13px] font-bold text-ink">Recent Audit Trails</p>
-                      <button onClick={() => setTab('audit')} className="text-[11px] text-brand font-semibold">View all →</button>
-                    </div>
-                    {recentAudit.length === 0 ? (
-                      <p className="text-[12px] text-mist text-center py-6">No recent activity</p>
-                    ) : (
-                      <div className="space-y-2">
-                        {recentAudit.map((log: any) => (
-                          <button key={log.id} onClick={() => setLogDetail(log)} className="w-full text-left bg-warm rounded-lg px-3 py-2.5 flex items-start justify-between gap-3 hover:bg-sand transition-colors">
-                            <div className="min-w-0">
-                              <p className="text-[11px] font-semibold text-ink truncate">
-                                {log.action?.replace(/_/g,' ').toLowerCase().replace(/^\w/, (c: string) => c.toUpperCase())} by {log.user?.username ? `@${log.user.username}` : 'system'}
-                              </p>
-                              <p className="text-[10px] text-mist truncate">{log.metadata?.reason || log.entityType || '—'}</p>
-                            </div>
-                            <span className="text-[10px] text-mist flex-shrink-0">{dayjs(log.createdAt).fromNow()}</span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="space-y-4">
-                    <div className="rounded-2xl bg-black text-white p-5">
-                      <p className="text-[10px] font-semibold uppercase tracking-wider text-lime">Weekly revenue yield</p>
-                      <p className="text-[24px] font-extrabold tracking-tight mt-2">₦{Number(overview.finance?.weeklyRevenue ?? overview.finance?.totalRevenue ?? 0).toLocaleString()}</p>
-                      <p className="text-[10px] text-white/50 mt-2">{overview.finance?.platformFeePercent ?? 0.5}% platform transaction fee share</p>
-                    </div>
-
-                    <div className="bg-white rounded-2xl border border-black/[0.06] p-4">
-                      <div className="flex items-center justify-between mb-3">
-                        <p className="text-[12px] font-bold text-ink">Fraud Shield Flags</p>
-                        {(overview.alerts?.fraudFlags || 0) > 0 && <span className="text-[9px] font-bold text-red-500 bg-red-50 px-2 py-0.5 rounded-full">HIGH</span>}
-                      </div>
-                      {(dash?.recentFraudFlags || []).length === 0 ? (
-                        <p className="text-[11px] text-mist text-center py-3">{overview.alerts?.fraudFlags || 0} unresolved flags</p>
-                      ) : (
-                        <div className="space-y-2">
-                          {dash.recentFraudFlags.slice(0, 3).map((f: any) => (
-                            <div key={f.id} className="bg-warm rounded-lg px-3 py-2 flex items-start justify-between gap-2">
-                              <div className="min-w-0">
-                                <p className="text-[11px] font-semibold text-ink truncate">{f.user ? `${f.user.firstName} ${f.user.lastName}` : f.type}</p>
-                                <p className="text-[10px] text-mist truncate">{f.description || f.type}</p>
-                              </div>
-                              {f.riskScore != null && <span className="text-[10px] font-bold text-red-500 flex-shrink-0">{f.riskScore}% Risk</span>}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Super Actions */}
-                <div className="bg-white rounded-2xl border border-black/[0.06] p-5 md:max-w-[58%]">
-                  <p className="text-[13px] font-bold text-ink mb-3">Super Actions</p>
-                  <div className="flex gap-2 flex-wrap">
-                    <button onClick={() => setTab('settings')} className="h-9 px-4 rounded-lg bg-brand text-white text-[11px] font-semibold hover:opacity-90 transition-opacity">🔔 Broadcast System Alert</button>
-                    <button onClick={() => setTab('settings')} className="h-9 px-4 rounded-lg border border-red-400 text-red-500 text-[11px] font-semibold hover:bg-red-50 transition-colors">System Maintenance Mode</button>
-                  </div>
-                </div>
-
-                {/* Complaints & Reports */}
-                <div className="bg-white rounded-2xl border border-black/[0.06] p-4 sm:p-5">
-                  <div className="flex items-center justify-between mb-4 gap-2">
-                    <p className="text-[14px] font-bold text-ink">Complaints & Reports</p>
-                    <Button size="sm" variant="secondary" onClick={() => setTab('cs-oversight')}>View all →</Button>
-                  </div>
-                  {reportStats && (
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4 mb-5">
-                      {[
-                        { label: 'Total',     val: reportStats.total,     color: 'text-ink'         },
-                        { label: 'Open',      val: reportStats.open,      color: 'text-amber-600'   },
-                        { label: 'Escalated', val: reportStats.escalated, color: 'text-red-600'     },
-                        { label: 'Resolved',  val: reportStats.resolved,  color: 'text-emerald-600' },
-                      ].map(s => (
-                        <div key={s.label} className="bg-warm rounded-xl p-4">
-                          <p className="text-[10px] font-semibold text-mist uppercase tracking-wider mb-1">{s.label}</p>
-                          <p className={`text-[20px] sm:text-[22px] font-extrabold ${s.color}`}>{s.val}</p>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  <p className="text-[11px] font-semibold text-mist uppercase tracking-wider mb-3">Most recent</p>
-                  {recentReports.length === 0 ? (
-                    <p className="text-[13px] text-mist text-center py-6">No reports filed yet</p>
-                  ) : recentReports.map((r: any) => (
-                    <div key={r.id} className="flex items-start gap-3 py-3 border-b border-black/[0.04] last:border-0">
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <p className="text-[13px] font-semibold text-ink">{r.type}</p>
-                          <Badge variant={dsv(r.status)}>{r.status?.replace('_',' ').toLowerCase()}</Badge>
-                          {r.groupId && <Badge variant="neutral">Group</Badge>}
-                          {r.reportedUserId && <Badge variant="neutral">Member</Badge>}
-                        </div>
-                        <p className="text-[12px] text-dim mt-0.5 truncate">{r.description}</p>
-                        <p className="text-[10px] text-mist mt-1 font-mono truncate">By @{r.reporter?.username || '—'} · {dayjs(r.createdAt).format('MMM D, YYYY h:mm A')}{r.reportedUser ? ` · Against @${r.reportedUser.username}` : ''}</p>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </>
-            )}
-          </>
-        )}
+        {/* ── Overview ── */}
+        {tab === 'overview' && <Overview onTab={setTab} onLog={setLogDetail} />}
 
         {/* ── CS Oversight ── */}
         {tab === 'cs-oversight' && (

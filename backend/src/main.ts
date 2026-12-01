@@ -15,6 +15,7 @@ import { LoggingInterceptor } from './common/interceptors/logging.interceptor';
 async function bootstrap() {
   const logger = new Logger('Bootstrap');
   const app = await NestFactory.create(AppModule, {
+    rawBody: true, // needed to check the WhatsApp webhook signature
     logger: ['error', 'warn', 'log', 'debug'],
   });
 

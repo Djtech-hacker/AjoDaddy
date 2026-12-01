@@ -51,6 +51,7 @@ import { UsersModule } from '../users/users.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { SmsModule } from '../sms/sms.module';
 import { TermiiService } from '../sms/termii.service';
+import { WhatsappVerifyController, WhatsappVerifyService } from './whatsapp';
 
 // ── DTOs ─────────────────────────────────────────────────────
 
@@ -612,12 +613,14 @@ export class AuthService {
       { secret: this.configService.get('jwt.secret'), expiresIn: '10m' },
     );
 
+    // sendOtp() returns false on failure instead of throwing, so check the result.
+    let sent = false;
     try {
-      await this.termii.sendOtp(phone, code);
+      sent = await this.termii.sendOtp(phone, code);
     } catch (err) {
       console.error('[sendPhoneOtp] SMS send failed:', err);
-      throw new ServiceUnavailableException('Could not send SMS right now. Please try again shortly.');
     }
+    if (!sent) throw new ServiceUnavailableException('Could not send SMS right now. Please try again shortly.');
 
     return { message: 'Code sent to your phone', otpToken };
   }
@@ -778,7 +781,7 @@ export class AuthController {
 
   @Post('send-phone-otp')
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: { ttl: 60000, limit: 5 } })
+  @Throttle({ long: { ttl: 60000, limit: 5 } })
   @ApiOperation({ summary: 'Send OTP to a phone number before registration' })
   sendPhoneOtp(@Body() dto: SendPhoneOtpDto) {
     return this.authService.sendPhoneOtp(dto.phone);
@@ -786,7 +789,7 @@ export class AuthController {
 
   @Post('verify-phone-otp')
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: { ttl: 60000, limit: 10 } })
+  @Throttle({ long: { ttl: 60000, limit: 10 } })
   @ApiOperation({ summary: 'Verify the phone OTP before completing registration' })
   verifyPhoneOtp(@Body() dto: VerifyPhoneOtpDto) {
     return this.authService.verifyPhoneOtp(dto);
@@ -794,7 +797,7 @@ export class AuthController {
 
   @Post('register')
   @HttpCode(HttpStatus.CREATED)
-  @Throttle({ default: { ttl: 60000, limit: 5 } })
+  @Throttle({ long: { ttl: 60000, limit: 5 } })
   @ApiOperation({ summary: 'Register a new user' })
   register(@Body() dto: RegisterDto, @Req() req: Request) {
     return this.authService.register(dto, req.ip || '');
@@ -802,7 +805,7 @@ export class AuthController {
 
   @Post('login')
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: { ttl: 60000, limit: 10 } })
+  @Throttle({ long: { ttl: 60000, limit: 10 } })
   @ApiOperation({ summary: 'Login with email and password (returns twoFactorRequired when 2FA is on)' })
   login(@Body() dto: LoginDto, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
     return this.authService.login(dto, req.ip || '', req.headers['user-agent'] || '', res);
@@ -810,7 +813,7 @@ export class AuthController {
 
   @Post('2fa/login/verify')
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: { ttl: 60000, limit: 10 } })
+  @Throttle({ long: { ttl: 60000, limit: 10 } })
   @ApiOperation({ summary: 'Finish login by confirming the emailed 2FA code' })
   verifyTwoFactorLogin(@Body() dto: TwoFactorLoginDto, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
     return this.authService.verifyTwoFactorLogin(dto, req.ip || '', req.headers['user-agent'] || '', res);
@@ -818,7 +821,7 @@ export class AuthController {
 
   @Post('2fa/login/resend')
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: { ttl: 60000, limit: 3 } })
+  @Throttle({ long: { ttl: 60000, limit: 3 } })
   @ApiOperation({ summary: 'Resend the login 2FA code' })
   resendTwoFactorLogin(@Body() dto: TwoFactorResendDto) {
     return this.authService.resendTwoFactorLogin(dto.twoFactorToken);
@@ -828,7 +831,7 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: { ttl: 60000, limit: 5 } })
+  @Throttle({ long: { ttl: 60000, limit: 5 } })
   @ApiOperation({ summary: 'Email a code to enable or disable 2FA' })
   sendTwoFactorOtp(@Req() req: any, @Body() dto: TwoFactorSendDto) {
     return this.authService.sendTwoFactorOtp(req.user.id, dto.purpose);
@@ -838,7 +841,7 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: { ttl: 60000, limit: 10 } })
+  @Throttle({ long: { ttl: 60000, limit: 10 } })
   @ApiOperation({ summary: 'Turn on 2FA after confirming the emailed code' })
   enableTwoFactor(@Req() req: any, @Body() dto: TwoFactorCodeDto) {
     return this.authService.enableTwoFactor(req.user.id, dto.code);
@@ -848,7 +851,7 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: { ttl: 60000, limit: 10 } })
+  @Throttle({ long: { ttl: 60000, limit: 10 } })
   @ApiOperation({ summary: 'Turn off 2FA with password + emailed code' })
   disableTwoFactor(@Req() req: any, @Body() dto: DisableTwoFactorDto) {
     return this.authService.disableTwoFactor(req.user.id, dto);
@@ -881,7 +884,7 @@ export class AuthController {
 
   @Post('forgot-password')
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: { ttl: 60000, limit: 3 } })
+  @Throttle({ long: { ttl: 60000, limit: 3 } })
   @ApiOperation({ summary: 'Request password reset email' })
   forgotPassword(@Body() dto: ForgotPasswordDto) {
     return this.authService.forgotPassword(dto);
@@ -898,7 +901,7 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: { ttl: 60000, limit: 10 } })
+  @Throttle({ long: { ttl: 60000, limit: 10 } })
   @ApiOperation({ summary: 'Verify current password (used before sensitive actions like changing the transaction PIN)' })
   async verifyPasswordRoute(@Req() req: any, @Body() dto: VerifyPasswordDto) {
     const valid = await this.authService.verifyPassword(req.user.id, dto.password);
@@ -910,7 +913,7 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: { ttl: 60000, limit: 5 } })
+  @Throttle({ long: { ttl: 60000, limit: 5 } })
   @ApiOperation({ summary: 'Email a one-time code to confirm a transaction PIN change' })
   sendPinOtp(@Req() req: any) {
     return this.authService.sendPinChangeOtp(req.user.id);
@@ -920,7 +923,7 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: { ttl: 60000, limit: 10 } })
+  @Throttle({ long: { ttl: 60000, limit: 10 } })
   @ApiOperation({ summary: 'Change transaction PIN using the emailed one-time code' })
   changePin(@Req() req: any, @Body() dto: ChangePinDto) {
     return this.authService.changePinWithOtp(req.user.id, dto);
@@ -960,8 +963,8 @@ export class AuthController {
     NotificationsModule,
     SmsModule,
   ],
-  controllers: [AuthController],
-  providers: [AuthService, JwtAccessStrategy, JwtRefreshStrategy, JwtAuthGuard, JwtRefreshGuard],
+  controllers: [AuthController, WhatsappVerifyController],
+  providers: [AuthService, WhatsappVerifyService, JwtAccessStrategy, JwtRefreshStrategy, JwtAuthGuard, JwtRefreshGuard],
   exports: [AuthService, JwtAuthGuard, JwtRefreshGuard],
 })
 export class AuthModule {}

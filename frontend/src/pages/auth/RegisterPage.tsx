@@ -106,7 +106,10 @@ function PasswordStrength({ password }: { password: string }) {
 
 export default function RegisterPage() {
   const register  = useRegister()
-  const [step, setStep] = useState<1 | 'otp' | 2 | 'done'>(1)
+  const [step, setStep] = useState<1 | 'wa' | 'otp' | 2 | 'done'>(1)
+  const [wa, setWa] = useState<{ sessionToken: string; link: string; devMode?: boolean } | null>(null)
+  const [waState, setWaState] = useState<'pending' | 'mismatch' | 'expired'>('pending')
+  const [waOpened, setWaOpened] = useState(false)
   const [step1Data, setStep1Data] = useState<Step1Data | null>(null)
   const [otpToken, setOtpToken] = useState('')
   const [otpCode, setOtpCode] = useState('')
@@ -133,16 +136,83 @@ export default function RegisterPage() {
     catch { setAvatarError('Could not read that image') }
   }
 
+  // WhatsApp is the main way (free). Returns false if it can't be started.
+  const startWhatsapp = async (phone: string) => {
+    const res = await apiFetch('/auth/whatsapp/start', { method: 'POST', body: JSON.stringify({ phone }) })
+    if (!res.sessionToken || !res.link) return false
+    setWa({ sessionToken: res.sessionToken, link: res.link, devMode: res.devMode })
+    setWaState('pending'); setWaOpened(false); setStep('wa')
+    return true
+  }
+
+  // SMS is the backup. A code is only sent (and paid for) when asked.
+  const sendSms = async (phone: string) => {
+    const res = await apiFetch('/auth/send-phone-otp', { method: 'POST', body: JSON.stringify({ phone }) })
+    if (!res.otpToken) throw new Error('Server did not return a code token. Please try again.')
+    setOtpToken(res.otpToken); setOtpCode(''); setStep('otp'); setResendCooldown(30)
+  }
+
   const onStep1 = async (data: Step1Data) => {
     if (!avatar) { setAvatarError('Please add a profile picture'); return }
-    setStep1Data(data); setOtpError(''); setOtpSending(true)
+    setStep1Data(data); setOtpError(''); setOtpSending(true); setPhoneVerifiedToken('')
     try {
-      const res = await apiFetch('/auth/send-phone-otp', { method: 'POST', body: JSON.stringify({ phone: data.phone }) })
-      if (!res.otpToken) throw new Error('Server did not return a code token. Please try again.')
-      setOtpToken(res.otpToken); setOtpCode(''); setStep('otp'); setResendCooldown(30)
-    } catch (err: any) { setOtpError(err.message || 'Could not send code. Please try again.') }
+      let started = false
+      try { started = await startWhatsapp(data.phone) }
+      catch (err: any) {
+        if (/already registered|valid phone/i.test(err.message)) throw err
+      }
+      if (!started) await sendSms(data.phone) // WhatsApp not set up yet
+    } catch (err: any) { setOtpError(err.message || 'Could not start verification. Please try again.') }
     finally { setOtpSending(false) }
   }
+
+  const useSmsInstead = async () => {
+    if (!step1Data) return
+    setOtpError(''); setOtpSending(true)
+    try { await sendSms(step1Data.phone) }
+    catch (err: any) { setOtpError(err.message || 'Could not send SMS. Please try again.') }
+    finally { setOtpSending(false) }
+  }
+
+  const useWhatsappInstead = async () => {
+    if (!step1Data) return
+    setOtpError(''); setOtpSending(true)
+    try {
+      if (!(await startWhatsapp(step1Data.phone))) throw new Error('WhatsApp is not available right now.')
+    } catch (err: any) { setOtpError(err.message || 'WhatsApp is not available right now.') }
+    finally { setOtpSending(false) }
+  }
+
+  const applyWaResult = (res: any) => {
+    if (res.state === 'verified' && res.phoneVerifiedToken) {
+      setPhoneVerifiedToken(res.phoneVerifiedToken); setOtpError(''); setStep(2)
+    } else if (res.state === 'mismatch' || res.state === 'expired' || res.state === 'pending') {
+      setWaState(res.state)
+    }
+  }
+
+  const simulateWhatsapp = async () => {
+    if (!wa) return
+    try { applyWaResult(await apiFetch('/auth/whatsapp/dev-confirm', { method: 'POST', body: JSON.stringify({ sessionToken: wa.sessionToken }) })) }
+    catch (err: any) { setOtpError(err.message) }
+  }
+
+  // While waiting, ask the server every 3 seconds (and as soon as the user comes back from WhatsApp)
+  useEffect(() => {
+    if (step !== 'wa' || !wa || waState === 'expired') return
+    let stopped = false
+    const check = async () => {
+      try {
+        const res = await apiFetch('/auth/whatsapp/status', { method: 'POST', body: JSON.stringify({ sessionToken: wa.sessionToken }) })
+        if (!stopped) applyWaResult(res)
+      } catch (err: any) {
+        if (!stopped && /expired/i.test(err.message)) setWaState('expired')
+      }
+    }
+    const timer = setInterval(check, 3000)
+    document.addEventListener('visibilitychange', check)
+    return () => { stopped = true; clearInterval(timer); document.removeEventListener('visibilitychange', check) }
+  }, [step, wa, waState])
 
   const onVerifyOtp = async () => {
     if (otpCode.length !== 6) { setOtpError('Enter the 6-digit code'); return }
@@ -197,10 +267,13 @@ export default function RegisterPage() {
   return (
     <AuthShell panel={<RegisterPanel />}>
       <h1 className="text-[28px] font-extrabold tracking-tight text-ink mb-1.5">
-        {step === 1 ? 'Create your account' : step === 'otp' ? 'Verify your phone' : 'Confirm & create'}
+        {step === 1 ? 'Create your account' : step === 'wa' || step === 'otp' ? 'Verify your phone' : 'Confirm & create'}
       </h1>
       <p className="text-[13px] text-dim mb-6">
-        {step === 1 ? 'Join savers creating secure financial communities.' : step === 'otp' ? `Enter the code we sent to ${step1Data?.phone}` : 'Review your details before submitting.'}
+        {step === 1 ? 'Join savers creating secure financial communities.'
+          : step === 'wa' ? `Send us one WhatsApp message from ${step1Data?.phone}`
+          : step === 'otp' ? `Enter the code we sent to ${step1Data?.phone}`
+          : 'Review your details before submitting.'}
       </p>
 
       <AnimatePresence mode="wait">
@@ -240,9 +313,43 @@ export default function RegisterPage() {
             <Input label="Confirm password" type="password" placeholder="Repeat password" autoComplete="new-password" error={e1.confirmPassword?.message} {...reg1('confirmPassword')} />
             {otpError && <p className="text-[12px] text-red-500">{otpError}</p>}
             <Button type="submit" fullWidth className="mt-1" loading={otpSending} disabled={otpSending}>
-              {otpSending ? 'Sending code…' : 'Create account →'}
+              {otpSending ? 'Please wait…' : 'Create account →'}
             </Button>
           </motion.form>
+        )}
+
+        {step === 'wa' && wa && (
+          <motion.div key="wa" initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -16 }}
+            transition={{ duration: 0.22 }} className="space-y-4">
+            {waState === 'expired' ? (
+              <Button fullWidth onClick={useWhatsappInstead} loading={otpSending} disabled={otpSending}>Start again</Button>
+            ) : (
+              <a href={wa.link} target="_blank" rel="noopener noreferrer" onClick={() => { setWaOpened(true); setWaState('pending') }}
+                className="flex items-center justify-center gap-2.5 w-full min-h-[48px] rounded-xl bg-brand text-white text-[14px] font-bold hover:opacity-90 transition-opacity">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 01-12.6 7.4L3 21l2.1-5.4A8.5 8.5 0 1121 11.5z"/></svg>
+                Verify with WhatsApp
+              </a>
+            )}
+
+            <p role="status" className={`text-[13px] leading-relaxed ${waState === 'pending' ? 'text-dim' : 'text-red-500'}`}>
+              {waState === 'mismatch'
+                ? `That message came from a different number. Send it from ${step1Data?.phone}, or use SMS instead.`
+                : waState === 'expired'
+                  ? 'This verification expired.'
+                  : waOpened
+                    ? 'Waiting for your message. Press send in WhatsApp, then come back here.'
+                    : 'WhatsApp opens with the message already typed. Press send without changing it.'}
+            </p>
+            {otpError && <p className="text-[12px] text-red-500">{otpError}</p>}
+
+            <Button variant="secondary" fullWidth onClick={useSmsInstead} loading={otpSending} disabled={otpSending}>Use SMS instead</Button>
+            <div className="flex items-center justify-between">
+              <button type="button" onClick={() => { setOtpError(''); setStep(1) }} className="text-[12px] text-dim font-semibold py-2">← Change number</button>
+              {wa.devMode && (
+                <button type="button" onClick={simulateWhatsapp} className="text-[12px] text-amber-600 font-semibold py-2">Simulate message (testing)</button>
+              )}
+            </div>
+          </motion.div>
         )}
 
         {step === 'otp' && (
@@ -262,6 +369,8 @@ export default function RegisterPage() {
               <Button variant="secondary" onClick={() => setStep(1)} disabled={otpVerifying} className="flex-1">← Back</Button>
               <Button onClick={onVerifyOtp} loading={otpVerifying} disabled={otpVerifying || otpCode.length !== 6} className="flex-1">Verify →</Button>
             </div>
+            <button type="button" onClick={useWhatsappInstead} disabled={otpSending || otpVerifying}
+              className="block mx-auto text-[12px] text-brand font-semibold py-2">Verify with WhatsApp instead</button>
           </motion.div>
         )}
 
@@ -281,7 +390,7 @@ export default function RegisterPage() {
               ))}
             </div>
             <div className="flex gap-3">
-              <Button variant="secondary" onClick={() => setStep('otp')} disabled={register.isPending} className="flex-1">← Back</Button>
+              <Button variant="secondary" onClick={() => setStep(1)} disabled={register.isPending} className="flex-1">← Back</Button>
               <Button onClick={onSubmit} loading={register.isPending} disabled={register.isPending} className="flex-1">Create account</Button>
             </div>
           </motion.div>
